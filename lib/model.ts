@@ -226,6 +226,7 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   early_size: number;
+  below_floor_size: number;
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
@@ -703,6 +704,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const belowFloor = board.filter((r) => r.tvl_usd < snapshot.floor_usd).length;
   const aggregates = buildAggregates(board, snapshot);
 
   // The discovery engine reads the same scored rows, so a signal and a board row never disagree.
@@ -730,6 +732,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
+    below_floor_size: belowFloor,
     live_size: live.length,
     rows: board.map(radarRow),
     live,
