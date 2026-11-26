@@ -21,6 +21,9 @@
 //
 // The product is capped so a single outlier cannot flatten the rest of the board into one value.
 
+import { intelligenceScore, riskAssessment, valuationScenarios, discoverySignals, SCORE_COMPONENTS } from './intelligence.ts';
+import type { IntelligenceScore, RiskAssessment, ValuationScenario, DiscoverySignal } from './intelligence.ts';
+
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
   slug: string;
@@ -153,6 +156,9 @@ export interface BoardRow {
     maturity_multiplier: number;
     age_days: number | null;
   };
+  intelligence: IntelligenceScore;
+  risk: RiskAssessment;
+  scenarios: ValuationScenario[];
   farm_steps: string[];
 }
 
@@ -172,6 +178,15 @@ export interface RadarRow {
   category_multiple: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  intelligence_score: number;
+  intelligence_parts: { key: string; label: string; score: number | null; weight: number; points: number; note: string }[];
+  intelligence_excluded: string[];
+  risk_score: number;
+  risk_level: string;
+  risk_factors: { label: string; points: number; max: number; evidence: string; known: boolean }[];
+  risk_unknown: string[];
+  scenarios: { name: string; label: string; implied_value_usd: number; category_multiple: number; growth_pct: number }[];
+  farm_steps: string[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -185,7 +200,23 @@ export interface LiveRow {
   change_7d: number | null;
 }
 
-/** Everything the dashboard needs: the board, the live set, and the model it runs. */
+/** The aggregates the overview page shows, all computed from the board. */
+export interface RadarAggregates {
+  total_protocols: number;
+  board_tvl_usd: number;
+  pre_token_count: number;
+  emerging_count: number;
+  high_risk_count: number;
+  avg_intelligence: number;
+  avg_risk: number;
+  categories: { name: string; count: number; tvl_usd: number }[];
+  chains: { name: string; count: number; tvl_usd: number }[];
+  score_bands: { label: string; count: number }[];
+  risk_bands: { label: string; count: number }[];
+  tvl_bands: { label: string; count: number }[];
+}
+
+/** Everything the dashboard needs: the board, the live set, the aggregates, the signals, the model. */
 export interface RadarData {
   as_of: string;
   source: string;
@@ -198,6 +229,9 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  aggregates: RadarAggregates;
+  signals: DiscoverySignal[];
+  score_components: { key: string; label: string; weight: number; basis: string }[];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -363,7 +397,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const scored = [...chosen.values()].map((p) => {
     const { implied, growthPct, growthMult, maturityMult, categoryMult, age } = impliedValue(p, snapshot.as_of, model);
-    return { p, implied, growthPct, growthMult, maturityMult, categoryMult, age };
+    const intelligence = intelligenceScore(p, categoryMult, age);
+    const risk = riskAssessment(p, age);
+    const scenarios = valuationScenarios(
+      p, age, categoryMult, model.base_multiple, model.growth_weight,
+      model.maturity_floor, model.maturity_range, model.maturity_days, model.unknown_age_days, model.value_cap_usd,
+    );
+    return { p, implied, growthPct, growthMult, maturityMult, categoryMult, age, intelligence, risk, scenarios };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -389,6 +429,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       maturity_multiplier: round4(s.maturityMult),
       age_days: s.age,
     },
+    intelligence: s.intelligence,
+    risk: s.risk,
+    scenarios: s.scenarios,
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
 }
@@ -544,7 +587,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
-/** A board row's compact form for data.js, with the farm plan generated in the page. */
+/** The dashboard's compact view of one row, with farm plans generated in the page. */
 export function radarRow(row: BoardRow): RadarRow {
   return {
     rank: row.rank,
@@ -561,6 +604,97 @@ export function radarRow(row: BoardRow): RadarRow {
     category_multiple: row.model.category_multiple,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    intelligence_score: row.intelligence.score,
+    intelligence_parts: row.intelligence.parts.map((p) => ({
+      key: p.key, label: p.label, score: p.score, weight: p.weight, points: p.points, note: p.note,
+    })),
+    intelligence_excluded: row.intelligence.excluded,
+    risk_score: row.risk.score,
+    risk_level: row.risk.level,
+    risk_factors: row.risk.factors,
+    risk_unknown: row.risk.unknown,
+    scenarios: row.scenarios.map((s) => ({
+      name: s.name, label: s.label, implied_value_usd: s.implied_value_usd,
+      category_multiple: s.category_multiple, growth_pct: s.growth_pct,
+    })),
+    farm_steps: row.farm_steps,
+  };
+}
+
+/** The aggregates the overview page reads, computed once from the finished board. */
+function buildAggregates(board: BoardRow[], snapshot: Snapshot): RadarAggregates {
+  const byCategory = new Map<string, { count: number; tvl: number }>();
+  const byChain = new Map<string, { count: number; tvl: number }>();
+  let boardTvl = 0;
+  let intelligenceSum = 0;
+  let riskSum = 0;
+  const scoreBands = [0, 0, 0, 0, 0];
+  const riskBands = [0, 0, 0, 0, 0];
+  const tvlBands = [0, 0, 0, 0];
+
+  for (const r of board) {
+    boardTvl += r.tvl_usd;
+    intelligenceSum += r.intelligence.score;
+    riskSum += r.risk.score;
+
+    const cat = r.category ?? 'Other';
+    const c = byCategory.get(cat) ?? { count: 0, tvl: 0 };
+    c.count += 1;
+    c.tvl += r.tvl_usd;
+    byCategory.set(cat, c);
+
+    for (const chain of r.chains) {
+      const ch = byChain.get(chain) ?? { count: 0, tvl: 0 };
+      ch.count += 1;
+      ch.tvl += r.tvl_usd;
+      byChain.set(chain, ch);
+    }
+
+    // Score bands: 0-20, 20-40, 40-60, 60-80, 80-100.
+    scoreBands[Math.min(4, Math.floor(r.intelligence.score / 20))]! += 1;
+    // Risk bands follow the published thresholds.
+    const riskIdx = r.risk.score <= 20 ? 0 : r.risk.score <= 40 ? 1 : r.risk.score <= 60 ? 2 : r.risk.score <= 80 ? 3 : 4;
+    riskBands[riskIdx]! += 1;
+    // TVL bands.
+    const tvlIdx = r.tvl_usd >= 1e9 ? 3 : r.tvl_usd >= 1e8 ? 2 : r.tvl_usd >= 2.5e7 ? 1 : 0;
+    tvlBands[tvlIdx]! += 1;
+  }
+
+  const sortBy = (m: Map<string, { count: number; tvl: number }>) =>
+    [...m.entries()]
+      .map(([name, v]) => ({ name, count: v.count, tvl_usd: v.tvl }))
+      .sort((a, b) => b.count - a.count || b.tvl_usd - a.tvl_usd);
+
+  return {
+    total_protocols: snapshot.protocols.length,
+    board_tvl_usd: Math.round(boardTvl),
+    pre_token_count: board.length,
+    emerging_count: board.filter((r) => r.intelligence.score >= 60 && r.risk.score <= 40).length,
+    high_risk_count: board.filter((r) => r.risk.score >= 61).length,
+    avg_intelligence: board.length === 0 ? 0 : Math.round((intelligenceSum / board.length) * 10) / 10,
+    avg_risk: board.length === 0 ? 0 : Math.round((riskSum / board.length) * 10) / 10,
+    categories: sortBy(byCategory),
+    chains: sortBy(byChain),
+    score_bands: [
+      { label: '0–20', count: scoreBands[0]! },
+      { label: '20–40', count: scoreBands[1]! },
+      { label: '40–60', count: scoreBands[2]! },
+      { label: '60–80', count: scoreBands[3]! },
+      { label: '80–100', count: scoreBands[4]! },
+    ],
+    risk_bands: [
+      { label: 'Low', count: riskBands[0]! },
+      { label: 'Moderate', count: riskBands[1]! },
+      { label: 'Elevated', count: riskBands[2]! },
+      { label: 'High', count: riskBands[3]! },
+      { label: 'Critical', count: riskBands[4]! },
+    ],
+    tvl_bands: [
+      { label: 'Under $25M', count: tvlBands[0]! },
+      { label: '$25M–$100M', count: tvlBands[1]! },
+      { label: '$100M–$1B', count: tvlBands[2]! },
+      { label: 'Over $1B', count: tvlBands[3]! },
+    ],
   };
 }
 
@@ -569,6 +703,24 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const aggregates = buildAggregates(board, snapshot);
+
+  // The discovery engine reads the same scored rows, so a signal and a board row never disagree.
+  // Signals are taken proportionally across severities so the feed shows a real mix rather than
+  // sixty strong signals and nothing else: strong first, then watch, then info.
+  const scoredMap = new Map(
+    board.map((r) => [r.slug, { intelligence: r.intelligence.score, risk: r.risk.score, age: r.age_days }]),
+  );
+  const boardProtocols = board.map((r) => snapshot.protocols.find((p) => p.slug === r.slug)!).filter(Boolean);
+  const allSignals = discoverySignals(boardProtocols, scoredMap, snapshot.floor_usd);
+  const bySeverity = (sev: string) =>
+    allSignals.filter((s) => s.severity === sev).sort((a, b) => b.intelligence - a.intelligence);
+  const signals = [
+    ...bySeverity('strong').slice(0, 18),
+    ...bySeverity('watch').slice(0, 24),
+    ...bySeverity('info').slice(0, 18),
+  ];
+
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -581,6 +733,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map(radarRow),
     live,
+    aggregates,
+    signals,
+    score_components: SCORE_COMPONENTS.map((c) => ({ key: c.key, label: c.label, weight: c.weight, basis: c.basis })),
   };
   return { board, radar };
 }
