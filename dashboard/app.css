@@ -1,7 +1,5 @@
-/* Token Radar — Obsidian Intelligence theme.
-   A small token set: six palette values, one type scale, one spacing grid. Numbers are tabular
-   everywhere so a column lines up. The accent carries signal, never decoration: green is healthy,
-   amber is watch, red is risk. Nothing glows, nothing floats without a reason. */
+/* Token Radar — Obsidian Intelligence theme. Six palette values, one type scale, one spacing grid.
+   Numbers are tabular so columns line up. The accent carries signal, never decoration. */
 
 :root {
   --bg: #080d0b;
@@ -214,6 +212,10 @@ td.num { font-size: 12px; }
 .unknown-list { display: grid; gap: var(--s2); margin: 0; padding: 0; }
 .unknown-list li { display: flex; align-items: center; gap: var(--s2); font-size: 12px; color: var(--ink-2); list-style: none; }
 .unknown-list li::before { content: "?"; width: 16px; height: 16px; border-radius: 3px; display: grid; place-items: center; background: var(--elevated); border: 1px dashed var(--line); font: 500 9px var(--f-mono); color: var(--ink-3); flex: none; }
+
+.why { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--s2); counter-reset: w; }
+.why li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: var(--s2); counter-increment: w; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
+.why li::before { content: counter(w); font: 500 10px var(--f-mono); color: var(--green); padding-top: 3px; }
 
 /* Signals */
 .signals { display: grid; gap: var(--s2); }

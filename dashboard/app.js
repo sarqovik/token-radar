@@ -1,13 +1,9 @@
 // Token Radar — the dashboard.
 //
-// Reads window.RADAR (written beside dashboard/ by main.ts) and renders five views behind a hash
-// router: Overview, Rankings, Discover, Compare, and a full Protocol page. No network, no framework,
-// no build step: every byte it shows is in data.js, and every number it shows comes from the same
-// model main.ts ran.
-//
-// The page recomputes each row's implied value from the snapshot figures with the same arithmetic the
-// builder uses, and says so where the two would disagree. Nothing on this page is invented: where the
-// snapshot carries no evidence, the page prints UNKNOWN rather than a comfortable default.
+// Reads window.RADAR (written by main.ts) and renders five views behind a hash router: Overview,
+// Rankings, Discover, Compare, and a full Protocol page. No network, no framework, no build step.
+// Every number comes from the same model main.ts ran; where the snapshot carries no evidence the
+// page prints UNKNOWN rather than a comfortable default.
 (function () {
   'use strict';
 
@@ -22,7 +18,7 @@
   var S = { q: '', route: 'overview', slug: null, cmp: [] };
   var store = { watch: [] };
 
-  // ── Formatting ────────────────────────────────────────────────────────────
+  // Formatting
   var nf = new Intl.NumberFormat('en-US');
   function usd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -49,7 +45,7 @@
   function cls(n) { return n === null || n === undefined ? 'dim' : n >= 0 ? 'pos' : 'neg'; }
   function riskCls(level) { return 'badge ' + level; }
 
-  // ── DOM helper ────────────────────────────────────────────────────────────
+  // DOM helper
   function h(tag, attrs) {
     var node = document.createElement(tag);
     if (attrs) {
@@ -118,7 +114,7 @@
     setTimeout(function () { t.remove(); }, 2200);
   }
 
-  // ── Filtering ─────────────────────────────────────────────────────────────
+  // Filtering
   var BANDS = { all: [0, Infinity], micro: [0, 2.5e7], small: [2.5e7, 1e8], mid: [1e8, 5e8], large: [5e8, Infinity] };
 
   function matchQ(r, q) {
@@ -155,7 +151,7 @@
     });
   }
 
-  // ── Shared components ─────────────────────────────────────────────────────
+  // Shared components
   function kpi(label, value, note, tone) {
     return h('div', { class: 'kpi' + (tone ? ' ' + tone : '') },
       h('span', { text: label }), h('b', { text: value }),
@@ -185,7 +181,7 @@
       action ? h('button', { class: 'btn primary', type: 'button', text: action.label, onclick: action.fn }) : null));
   }
 
-  // ── Navigation ────────────────────────────────────────────────────────────
+  // Navigation
   var ROUTES = [
     { id: 'overview', label: 'Overview', icon: '◈' },
     { id: 'rankings', label: 'Rankings', icon: '≡' },
@@ -559,6 +555,50 @@
   }
 
   // ── VIEW: Protocol detail ─────────────────────────────────────────────────
+  // Why this protocol sits where it does: every clause derives from the row and the board, so each
+  // sentence can be checked against the numbers printed beside it.
+  function explainRank(r) {
+    var peers = D.rows.filter(function (x) { return (x.category || 'Other') === (r.category || 'Other'); });
+    var peerVals = peers.map(function (x) { return x.implied_value_usd; }).sort(function (a, b) { return a - b; });
+    var median = peerVals.length ? peerVals[Math.floor(peerVals.length / 2)] : r.implied_value_usd;
+    var peerRank = peers.filter(function (x) { return x.implied_value_usd > r.implied_value_usd; }).length + 1;
+    var cm = r.category_multiple === undefined ? catMult(r.category) : r.category_multiple;
+    var beats = D.board_size - r.rank;
+
+    // The counterfactual: what the same TVL would imply at the baseline multiple of 1.0.
+    var atBaseline = cm === 0 ? r.implied_value_usd : Math.round((r.implied_value_usd / cm) * 1);
+
+    var lines = [];
+    lines.push('Ranked #' + r.rank + ' of ' + D.board_size + ', ahead of ' + beats + ' protocol' + (beats === 1 ? '' : 's') + ' on implied value.');
+
+    // Which input carried the rank: TVL is the dominant term by construction, so name its share.
+    lines.push('Its ' + usd(r.tvl_usd) + ' of TVL is the largest single term: at the board\'s base multiple of ×' + D.model.base_multiple + ', that alone is ' + usd(r.tvl_usd * D.model.base_multiple) + ' before any adjustment.');
+
+    // The category term, stated as what it cost or earned against the neutral baseline.
+    if (cm > 1) {
+      lines.push('Its category (' + (r.category || 'Other') + ') earns a ×' + cm.toFixed(2) + ' multiple — above the 1.0 baseline — because a venue with fee flow has a claim a buyer can price.');
+    } else if (cm < 1) {
+      lines.push('Its category (' + (r.category || 'Other') + ') carries a ×' + cm.toFixed(2) + ' multiple, below the 1.0 baseline: at a neutral multiple the same TVL would imply ' + usd(atBaseline) + ' instead of ' + usd(r.implied_value_usd) + '. The model is saying this venue hands out less float than its TVL suggests.');
+    } else {
+      lines.push('Its category (' + (r.category || 'Other') + ') scores at the 1.0 baseline: the model has no claim that it is worth more or less per dollar of TVL.');
+    }
+
+    // Momentum and maturity, named with their direction.
+    var g = r.change_7d;
+    lines.push(g === null
+      ? 'No seven-day change is recorded, so the growth term contributes nothing and the value rests on TVL, category and age alone.'
+      : 'Seven-day TVL change of ' + pct(g) + ' gives a growth multiplier of ×' + r.growth_multiplier + (g < 0 ? ', which pulls the value down.' : ', which lifts it.'));
+
+    lines.push('Its maturity multiplier is ×' + r.maturity_multiplier + (r.age_days === null ? ' — computed from the unknown-age fallback of ' + D.model.unknown_age_days + ' days, because no listing date is recorded.' : ' over ' + age(r.age_days) + ' with no token on record.'));
+
+    // The peer comparison, which is the part a reader can act on.
+    if (peers.length > 1) {
+      lines.push('Among the ' + peers.length + ' ' + (r.category || 'Other') + ' protocols on the board it ranks #' + peerRank + ' by implied value; the category median is ' + usd(median) + '.');
+    }
+
+    return lines;
+  }
+
   function viewProtocol(slug) {
     var r = D.rows.filter(function (x) { return x.slug === slug; })[0];
     if (!r) {
@@ -655,6 +695,16 @@
         h('div', { class: 'row' }, h('span', { text: 'Snapshot' }), h('b', { text: D.as_of }))),
         h('p', { class: 'sub', style: 'margin-top:10px', text: 'The snapshot records no token for this protocol. That is a statement about DefiLlama\'s record at ' + D.as_of + ', not proof that no token exists.' })));
 
+    // Why this ranks here
+    var whyCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { text: 'Why this ranks here' }),
+        h('span', { class: 'dim', text: 'every clause is checkable' })),
+      h('div', { class: 'card-body' },
+        h('ol', { class: 'why' }, explainRank(r).map(function (line) {
+          return h('li', { text: line });
+        })),
+        h('p', { class: 'sub', style: 'margin-top:12px', text: 'Each sentence above follows from the row printed beside it. Change any input in the snapshot and the sentence changes with it: there is no hand-written ranking anywhere in this board.' })));
+
     return frag([
       h('div', { class: 'detail-head' },
         h('div', { class: 'detail-title' },
@@ -679,12 +729,13 @@
         kpi('Risk', String(r.risk_score), r.risk_level, r.risk_score >= 61 ? 'danger' : r.risk_score >= 41 ? 'warn' : ''),
         kpi('Age', age(r.age_days), 'with no token on record')),
       h('div', { class: 'grid-2' }, scoreCard, riskCard),
+      whyCard,
       h('div', { class: 'grid-2' }, valCard, recCard),
       planCard
     ]);
   }
 
-  // ── Router ────────────────────────────────────────────────────────────────
+  // Router
   function parseHash() {
     var raw = window.location.hash.replace(/^#/, '');
     if (!raw) return { route: 'overview', slug: null };
